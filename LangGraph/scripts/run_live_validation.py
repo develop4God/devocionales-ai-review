@@ -87,6 +87,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -456,6 +457,7 @@ def main() -> int:
         # mid-write; run_review_batch_pipeline.py uses the same top-level catch-all
         # for the same reason. Rate-limit/quota errors are already handled above
         # and never reach here.
+        traceback.print_exc()
         print(
             f"\nSTOPPED on error after {processed}/{len(pending)} items this run: {e}",
             file=sys.stderr,
