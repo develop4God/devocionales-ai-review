@@ -87,6 +87,7 @@ import os
 import re
 import sys
 import time
+import traceback
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
@@ -95,6 +96,14 @@ import openai
 from langgraph.types import Command
 
 _RETRY_AFTER_RE = re.compile(r"try again in ([\d.]+)s", re.IGNORECASE)
+_LIMIT_DETAIL_RE = re.compile(
+    r"\((?:TPM|OTPM|RPM)\): Limit \d+(?:, Used \d+)?, Requested \d+"
+)
+# Consecutive "request too large" 429s before an item is skipped. Groq's rejection is
+# intermittent for the same request (measured 2026-12-10: 272 items cleared after a
+# median 9 / p90 33 / max 147 consecutive retries), so only a streak well past that
+# range is treated as a genuinely stuck item. The streak resets on any other outcome.
+_MAX_TOO_LARGE_STREAK = 300
 _RETRY_AFTER_SAFETY_MARGIN_S = 2.0
 _DEFAULT_RETRY_AFTER_S = 10.0
 
@@ -249,11 +258,25 @@ def run_one(
     }
 
 
+def _failing_node(e: Exception) -> str:
+    """Name of the innermost domain module in the traceback (flag/critic/drift/...),
+    so a 429 in the logs says which pipeline call hit it."""
+    node = "?"
+    tb = e.__traceback__
+    while tb is not None:
+        path = tb.tb_frame.f_code.co_filename
+        if "content_batch_graph/domain/" in path or "content_batch_graph/graph" in path:
+            node = Path(path).stem + "." + tb.tb_frame.f_code.co_name
+        tb = tb.tb_next
+    return node
+
+
 def classify_rate_limit_error(e: Exception) -> str | None:
     """
     Returns "per_minute" (safe to sleep-and-retry), "daily_quota" (stop the run --
-    sleeping through this could mean waiting until the next day), or None (not a
-    rate-limit/quota error at all).
+    sleeping through this could mean waiting until the next day),
+    "request_too_large" (the request alone exceeds the enforced cap; retried a bounded
+    number of times, then the item is skipped), or None (not a rate-limit/quota error at all).
 
     Distinguished by the error message's own wording: Groq's per-minute cap says
     "tokens per minute (TPM)" and includes a retry-after duration (confirmed
@@ -271,7 +294,14 @@ def classify_rate_limit_error(e: Exception) -> str | None:
     else:
         return None
 
-    if "per day" in message.lower() or "tpd" in message.lower():
+    lowered = message.lower()
+    if "request too large" in lowered or "exceed the enforced limit" in lowered:
+        # Real Groq 429 (2026-12-10): "Request too large ... on output tokens per
+        # minute (OTPM): Limit 1000, Requested 1034 ... exceed the enforced limit".
+        # A retry can still succeed (the expected output size varies per call), so the
+        # caller retries up to _MAX_TOO_LARGE_STREAK times before skipping the item.
+        return "request_too_large"
+    if "per day" in lowered or "tpd" in lowered:
         return "daily_quota"
     return "per_minute"
 
@@ -406,9 +436,12 @@ def main() -> int:
     graph, conn_cm = compile_graph(args.checkpoint)
 
     processed = 0
+    skipped_too_large: list[str] = []
     try:
         with open(args.ledger, "a", encoding="utf-8") as ledger_f:
             for entry_id, field, field_path, text in pending:
+                row = None
+                too_large_streak = 0
                 while True:
                     try:
                         row = run_one(
@@ -435,14 +468,33 @@ def main() -> int:
                             )
                             conn_cm.__exit__(None, None, None)
                             return 1
+                        node = _failing_node(e)
+                        detail = _LIMIT_DETAIL_RE.search(str(e))
+                        detail = detail.group(0) if detail else str(e)[:160]
+                        if rate_limit_kind == "request_too_large":
+                            too_large_streak += 1
+                            if too_large_streak >= _MAX_TOO_LARGE_STREAK:
+                                # No ledger row: the item stays pending so a later run
+                                # (different provider/max_tokens) picks it up again.
+                                skipped_too_large.append(f"{entry_id}:{field}")
+                                print(
+                                    f"  SKIPPED {entry_id}:{field} [{node}] after "
+                                    f"{too_large_streak} consecutive too-large 429s: {detail}",
+                                    file=sys.stderr,
+                                )
+                                break
+                        else:
+                            too_large_streak = 0
                         wait_s = parse_retry_after_seconds(e)
                         print(
-                            f"  rate limited (per-minute) on {entry_id}:{field}, "
-                            f"sleeping {wait_s:.1f}s before retrying...",
+                            f"  429 {rate_limit_kind} on {entry_id}:{field} [{node}] "
+                            f"{detail}; sleeping {wait_s:.1f}s...",
                             file=sys.stderr,
                         )
                         time.sleep(wait_s)
 
+                if row is None:  # skipped: every attempt was rejected as too large
+                    continue
                 ledger_f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 ledger_f.flush()
                 processed += 1
@@ -456,6 +508,7 @@ def main() -> int:
         # mid-write; run_review_batch_pipeline.py uses the same top-level catch-all
         # for the same reason. Rate-limit/quota errors are already handled above
         # and never reach here.
+        traceback.print_exc()
         print(
             f"\nSTOPPED on error after {processed}/{len(pending)} items this run: {e}",
             file=sys.stderr,
@@ -464,11 +517,18 @@ def main() -> int:
         return 1
 
     conn_cm.__exit__(None, None, None)
+    if skipped_too_large:
+        print(
+            f"\nWARNING: {len(skipped_too_large)} items skipped (request too large), "
+            f"NOT in ledger: {', '.join(skipped_too_large)}",
+            file=sys.stderr,
+        )
     print(
         f"\ndone. {processed} items processed this run, "
         f"{len(done) + processed}/{len(all_items)} total in ledger."
     )
-    return 0
+    # Nonzero so launchers do not read an incomplete shard as a finished one.
+    return 1 if skipped_too_large else 0
 
 
 if __name__ == "__main__":
