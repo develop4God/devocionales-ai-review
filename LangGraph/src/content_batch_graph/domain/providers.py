@@ -78,6 +78,7 @@ def _build_model(provider: dict[str, Any], max_retries: int) -> BaseChatModel:
             base_url=provider.get("base_url"),
             max_retries=max_retries,
             extra_body=provider.get("extra_body"),
+            max_tokens=provider.get("max_tokens"),
         )
     if package == "cerebras":
         from langchain_cerebras import ChatCerebras
