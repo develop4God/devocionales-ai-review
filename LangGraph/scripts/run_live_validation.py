@@ -527,7 +527,8 @@ def main() -> int:
         f"\ndone. {processed} items processed this run, "
         f"{len(done) + processed}/{len(all_items)} total in ledger."
     )
-    return 0
+    # Nonzero so launchers do not read an incomplete shard as a finished one.
+    return 1 if skipped_too_large else 0
 
 
 if __name__ == "__main__":

@@ -208,7 +208,7 @@ def test_parse_retry_after_seconds_falls_back_to_default_when_unparseable():
     assert parse_retry_after_seconds(e) == 10.0
 
 
-def _run_main(monkeypatch, tmp_path, fake_run_one) -> list[dict]:
+def _run_main(monkeypatch, tmp_path, fake_run_one, exit_code: int = 0) -> list[dict]:
     """Runs main() over a two-item corpus with the graph, model calls and sleeps
     faked; returns the ledger rows it wrote."""
     corpus = tmp_path / "corpus.json"
@@ -243,7 +243,7 @@ def _run_main(monkeypatch, tmp_path, fake_run_one) -> list[dict]:
             "native_reader_batch_fil",
         ],
     )
-    assert run_live_validation.main() == 0
+    assert run_live_validation.main() == exit_code
     if not ledger.exists():
         return []
     return [json.loads(line) for line in ledger.read_text().splitlines()]
@@ -284,6 +284,6 @@ def test_main_skips_item_that_stays_too_large(monkeypatch, tmp_path):
         return _ledger_row(entry_id)
 
     monkeypatch.setattr(run_live_validation, "_MAX_TOO_LARGE_STREAK", 3)
-    rows = _run_main(monkeypatch, tmp_path, fake_run_one)
+    rows = _run_main(monkeypatch, tmp_path, fake_run_one, exit_code=1)
 
     assert [row["entry_id"] for row in rows] == ["b"]
