@@ -43,7 +43,7 @@ def _custom_id(n: int, item: Item) -> str:
     """Position plus a hash of what was sent, so results cannot be read against text
     that changed since. Only characters the API allows in a custom_id."""
     entry_id, field, _, text = item
-    sent = "\0".join((entry_id, field, text))
+    sent = f"{entry_id}\0{field}\0{text}"
     return f"r{n}-{hashlib.sha256(sent.encode()).hexdigest()[:16]}"
 
 
