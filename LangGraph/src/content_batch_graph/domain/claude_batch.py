@@ -5,6 +5,7 @@ Claude through the Message Batches API. No network calls here.
 
 from __future__ import annotations
 
+import hashlib
 import json
 
 from anthropic import transform_schema
@@ -38,16 +39,23 @@ def select_items(items: list[Item], keys: list[tuple[str, str]] | None) -> list[
     return [i for i in items if (i[0], i[1]) in wanted]
 
 
+def _custom_id(n: int, item: Item) -> str:
+    """Position plus a hash of what was sent, so results cannot be read against text
+    that changed since. Only characters the API allows in a custom_id."""
+    entry_id, field, _, text = item
+    sent = "\0".join((entry_id, field, text))
+    return f"r{n}-{hashlib.sha256(sent.encode()).hexdigest()[:16]}"
+
+
 def build_requests(
     items: list[Item], role: Role, language: str, model: str
 ) -> list[dict]:
-    """One batch request per item. custom_id is the item's position: entry ids can
-    contain characters the API does not allow there."""
+    """One batch request per item."""
     schema = transform_schema(build_finding_schema(role))
     persona = role["persona"].format(language=language)
     return [
         {
-            "custom_id": f"r{n}",
+            "custom_id": _custom_id(n, item),
             "params": {
                 "model": model,
                 "max_tokens": _MAX_TOKENS,
@@ -59,14 +67,16 @@ def build_requests(
                         "cache_control": {"type": "ephemeral"},
                     }
                 ],
-                "messages": [{"role": "user", "content": f"Text to review:\n{text}"}],
+                "messages": [
+                    {"role": "user", "content": f"Text to review:\n{item[3]}"}
+                ],
                 "output_config": {
                     "effort": "low",
                     "format": {"type": "json_schema", "schema": schema},
                 },
             },
         }
-        for n, (_, _, _, text) in enumerate(items)
+        for n, item in enumerate(items)
     ]
 
 
@@ -112,13 +122,13 @@ def parse_result(result, item: Item, role: Role) -> dict:
 def parse_results(results, items: list[Item], role: Role) -> list[dict]:
     """A row per batch result. The results must cover the items exactly, one each."""
     results = list(results)
-    expected = sorted(f"r{n}" for n in range(len(items)))
-    if sorted(r.custom_id for r in results) != expected:
+    by_id = {_custom_id(n, item): item for n, item in enumerate(items)}
+    if sorted(r.custom_id for r in results) != sorted(by_id):
         raise ValueError(
             f"{len(results)} results do not match the {len(items)} items; "
-            "pass the corpus, fields and --only file used to submit"
+            "the corpus, fields and --only file must be as they were at submit"
         )
-    return [parse_result(r, items[int(r.custom_id[1:])], role) for r in results]
+    return [parse_result(r, by_id[r.custom_id], role) for r in results]
 
 
 def ledger_rows(rows: list[dict], run: str, reviewed_at: str) -> list[dict]:

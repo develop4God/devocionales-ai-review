@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from types import SimpleNamespace
 
 import pytest
@@ -37,7 +38,9 @@ def _result(text: str, stop_reason: str = "end_turn", kind: str = "succeeded"):
 def test_build_requests_sets_low_effort_schema_and_safe_ids():
     requests = build_requests(ITEMS, ROLE, "Filipino", "claude-sonnet-5-6")
 
-    assert [r["custom_id"] for r in requests] == ["r0", "r1"]
+    ids = [r["custom_id"] for r in requests]
+    assert all(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", i) for i in ids)
+    assert len(set(ids)) == 2
     params = requests[0]["params"]
     assert params["system"] == [
         {
@@ -157,22 +160,33 @@ def test_ledger_rows_refuses_results_with_failed_requests():
         ledger_rows([_row([], error="errored")], "run1", "2026-01-02")
 
 
-def test_parse_results_matches_by_custom_id_not_by_order():
-    second = _result('{"findings": []}')
-    second.custom_id = "r1"
+def _results(items):
+    """A clean result for each item, under the id it was submitted with."""
+    results = []
+    for request in build_requests(items, ROLE, "Filipino", "claude-sonnet-5-6"):
+        result = _result('{"findings": []}')
+        result.custom_id = request["custom_id"]
+        results.append(result)
+    return results
 
-    rows = parse_results([second, _result('{"findings": []}')], ITEMS, ROLE)
+
+def test_parse_results_matches_by_custom_id_not_by_order():
+    rows = parse_results(_results(ITEMS)[::-1], ITEMS, ROLE)
 
     assert [r["field"] for r in rows] == ["oracion", "reflexion"]
 
 
-@pytest.mark.parametrize("ids", [["r0"], ["r0", "r0"], ["r0", "r2"]])
-def test_parse_results_rejects_results_that_do_not_cover_the_items(ids):
-    results = []
-    for custom_id in ids:
-        result = _result('{"findings": []}')
-        result.custom_id = custom_id
-        results.append(result)
-
+@pytest.mark.parametrize(
+    "items",
+    [
+        ITEMS[:1],
+        [ITEMS[0], ITEMS[0]],
+        [ITEMS[1], ITEMS[0]],
+        [ITEMS[0], (*ITEMS[1][:3], "Amen, edited.")],
+        [ITEMS[0], ("Otro1ASND", *ITEMS[1][1:])],
+    ],
+    ids=["missing", "duplicated", "reordered", "text_edited", "other_entry"],
+)
+def test_parse_results_rejects_items_that_differ_from_the_submitted_ones(items):
     with pytest.raises(ValueError):
-        parse_results(results, ITEMS, ROLE)
+        parse_results(_results(ITEMS), items, ROLE)
