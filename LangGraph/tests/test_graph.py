@@ -19,6 +19,7 @@ def _stub_one_finding(
     language: str,
     role_id: str | None = None,
     provider_id: str | None = None,
+    **_kwargs,
 ) -> list[Finding]:
     if "teh" not in source_text:
         return []
@@ -30,6 +31,7 @@ def _stub_two_findings(
     language: str,
     role_id: str | None = None,
     provider_id: str | None = None,
+    **_kwargs,
 ) -> list[Finding]:
     return [
         Finding(quoted_text="teh", issue="Likely typo.", category="typo"),
@@ -117,7 +119,7 @@ def test_graph_threads_provider_id_from_state_into_flag_and_critic_calls(monkeyp
     calls = {}
 
     def _stub_flag_records_provider(
-        source_text, language, role_id=None, provider_id=None
+        source_text, language, role_id=None, provider_id=None, **_kwargs
     ):
         calls["flag"] = provider_id
         return _stub_one_finding(source_text, language, role_id, provider_id)
@@ -157,7 +159,7 @@ def test_graph_provider_id_defaults_to_none_when_not_given(monkeypatch):
     calls = {}
 
     def _stub_flag_records_provider(
-        source_text, language, role_id=None, provider_id=None
+        source_text, language, role_id=None, provider_id=None, **_kwargs
     ):
         calls["flag"] = provider_id
         return []
@@ -368,6 +370,7 @@ def _stub_findings_one_noop_one_real(
     language: str,
     role_id: str | None = None,
     provider_id: str | None = None,
+    **_kwargs,
 ) -> list[Finding]:
     return [
         Finding(

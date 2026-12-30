@@ -30,7 +30,7 @@ scenario where retrying is expected to make things worse.
 
 from __future__ import annotations
 
-from typing import TypeVar
+from collections.abc import Callable
 
 import openai
 from langchain_core.exceptions import OutputParserException
@@ -38,13 +38,19 @@ from langchain_core.runnables import Runnable
 
 from content_batch_graph.domain.cache_debug import log_ollama_cache_stats
 
-_T = TypeVar("_T")
-
 _RETRYABLE_GROQ_ERROR_CODES = {"json_validate_failed", "output_parse_failed"}
 _MAX_STRUCTURED_OUTPUT_RETRIES = 2
 
 
-def invoke_structured(chain: Runnable, inputs: dict) -> _T:
+class UnusableResponseError(RuntimeError):
+    """The model never returned a usable answer; this is not "no findings"."""
+
+
+def invoke_structured[T](
+    chain: Runnable,
+    inputs: dict,
+    find_problem: Callable[[T], str | None] | None = None,
+) -> T:
     """
     Calls chain.invoke(inputs), retrying up to _MAX_STRUCTURED_OUTPUT_RETRIES
     times on a known-flaky structured-output failure (see module docstring).
@@ -56,6 +62,9 @@ def invoke_structured(chain: Runnable, inputs: dict) -> _T:
     Ollama cache-hit visibility from "raw" (see cache_debug.py) as a side
     effect, then returns only "parsed" so every caller's contract is unchanged
     from before include_raw was added.
+
+    An unparsable answer, or one find_problem() describes a defect in, is retried
+    the same way and ends in UnusableResponseError.
     """
     attempt = 0
     while True:
@@ -64,7 +73,16 @@ def invoke_structured(chain: Runnable, inputs: dict) -> _T:
             raw_message = result["raw"]
             if raw_message.response_metadata:
                 log_ollama_cache_stats(raw_message.response_metadata)
-            return result["parsed"]
+            parsed = result["parsed"]
+            if parsed is None:
+                problem = f"unparsable response: {result.get('parsing_error')}"
+            else:
+                problem = find_problem(parsed) if find_problem else None
+            if problem is None:
+                return parsed
+            if attempt >= _MAX_STRUCTURED_OUTPUT_RETRIES:
+                raise UnusableResponseError(problem)
+            attempt += 1
         except openai.BadRequestError as e:
             # e.body is the error object's own contents directly (e.g.
             # {"message": ..., "code": "json_validate_failed", ...}) — confirmed
