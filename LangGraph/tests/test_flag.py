@@ -243,3 +243,21 @@ def test_flag_pass_raises_when_response_stays_unusable(monkeypatch):
     _fake_flag_model(monkeypatch, None, None, None)
     with pytest.raises(UnusableResponseError):
         run_flag_pass("text", "English")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"quoted_text": " "}, {"issue": "the \u0001 character"}],
+)
+def test_flag_pass_keeps_valid_findings_beside_a_defective_one(
+    monkeypatch, caplog, bad
+):
+    good = _bad_finding()["findings"][0]
+    reply = {"review_note": "Two errors.", "findings": [good, {**good, **bad}]}
+    calls = _fake_flag_model(monkeypatch, reply)
+
+    findings = run_flag_pass("text", "English")
+
+    assert [f["quoted_text"] for f in findings] == ["己经"]
+    assert len(calls) == 1
+    assert "Dropped 1 defective finding" in caplog.text

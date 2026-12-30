@@ -9,6 +9,7 @@ prompted "please return JSON" and no text-unwrapping/regex parsing of the respon
 
 from __future__ import annotations
 
+import logging
 import unicodedata
 from collections.abc import Callable
 
@@ -20,9 +21,16 @@ from content_batch_graph.domain.roles import build_finding_schema, get_role
 from content_batch_graph.domain.structured_call import invoke_structured
 from content_batch_graph.state import Finding
 
+logger = logging.getLogger(__name__)
+
 
 def _has_control_chars(text: str) -> bool:
     return any(unicodedata.category(c) == "Cc" and c not in "\n\r\t" for c in text)
+
+
+def _is_usable(finding: BaseModel) -> bool:
+    texts = (finding.quoted_text, finding.issue, finding.proposed_text)
+    return bool(finding.quoted_text.strip()) and not any(map(_has_control_chars, texts))
 
 
 def _find_problem(response: BaseModel) -> str | None:
@@ -31,11 +39,8 @@ def _find_problem(response: BaseModel) -> str | None:
         return "empty review_note"
     if _has_control_chars(response.review_note):
         return "control characters in review_note"
-    for f in response.findings:
-        if not f.quoted_text.strip():
-            return "finding with empty quoted_text"
-        if any(map(_has_control_chars, (f.quoted_text, f.issue, f.proposed_text))):
-            return "control characters in a finding"
+    if response.findings and not any(map(_is_usable, response.findings)):
+        return "every finding is defective (empty quoted_text or control characters)"
     return None
 
 
@@ -87,6 +92,11 @@ def run_flag_pass(
     if on_note:
         on_note(response.review_note)
 
+    usable = [f for f in response.findings if _is_usable(f)]
+    dropped = len(response.findings) - len(usable)
+    if dropped:
+        logger.warning("Dropped %d defective finding(s) from the flag pass", dropped)
+
     return [
         Finding(
             quoted_text=f.quoted_text,
@@ -94,5 +104,5 @@ def run_flag_pass(
             category=f.category,
             proposed_text=f.proposed_text or None,
         )
-        for f in response.findings
+        for f in usable
     ]
