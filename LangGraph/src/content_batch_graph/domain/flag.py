@@ -51,6 +51,19 @@ def run_flag_pass(
     provider_id: str | None = None,
     on_note: Callable[[str], None] | None = None,
 ) -> list[Finding]:
+    """The findings only; see run_flag_pass_with_reasoning for the full response."""
+    return run_flag_pass_with_reasoning(
+        source_text, language, role_id, provider_id, on_note
+    )[0]
+
+
+def run_flag_pass_with_reasoning(
+    source_text: str,
+    language: str,
+    role_id: str | None = None,
+    provider_id: str | None = None,
+    on_note: Callable[[str], None] | None = None,
+) -> tuple[list[Finding], str | None]:
     """
     Calls a real model, acting as the given role (default: native_reader), to review
     source_text written in `language` and return its findings as a verifiable
@@ -64,7 +77,7 @@ def run_flag_pass(
     verdict rather than an empty reply; on_note receives it.
     """
     if not source_text:
-        return []
+        return [], None
 
     role = get_role(role_id)
     persona = role["persona"].format(language=language)
@@ -97,7 +110,7 @@ def run_flag_pass(
     if dropped:
         logger.warning("Dropped %d defective finding(s) from the flag pass", dropped)
 
-    return [
+    findings = [
         Finding(
             quoted_text=f.quoted_text,
             issue=f.issue,
@@ -106,3 +119,5 @@ def run_flag_pass(
         )
         for f in usable
     ]
+    # Only roles opted in via roles.yml `reasoning: true` carry this field.
+    return findings, getattr(response, "reasoning", None)
