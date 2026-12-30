@@ -9,7 +9,11 @@ prompted "please return JSON" and no text-unwrapping/regex parsing of the respon
 
 from __future__ import annotations
 
+import unicodedata
+from collections.abc import Callable
+
 from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel, Field, create_model
 
 from content_batch_graph.domain.providers import get_model
 from content_batch_graph.domain.roles import build_finding_schema, get_role
@@ -17,11 +21,30 @@ from content_batch_graph.domain.structured_call import invoke_structured
 from content_batch_graph.state import Finding
 
 
+def _has_control_chars(text: str) -> bool:
+    return any(unicodedata.category(c) == "Cc" and c not in "\n\r\t" for c in text)
+
+
+def _find_problem(response: BaseModel) -> str | None:
+    """Why a parsed flag response cannot be trusted, or None if it can."""
+    if not response.review_note.strip():
+        return "empty review_note"
+    if _has_control_chars(response.review_note):
+        return "control characters in review_note"
+    for f in response.findings:
+        if not f.quoted_text.strip():
+            return "finding with empty quoted_text"
+        if any(map(_has_control_chars, (f.quoted_text, f.issue, f.proposed_text))):
+            return "control characters in a finding"
+    return None
+
+
 def run_flag_pass(
     source_text: str,
     language: str,
     role_id: str | None = None,
     provider_id: str | None = None,
+    on_note: Callable[[str], None] | None = None,
 ) -> list[Finding]:
     """
     Calls a real model, acting as the given role (default: native_reader), to review
@@ -31,13 +54,26 @@ def run_flag_pass(
 
     provider_id overrides providers.yml's default_provider for this call — used to
     compare candidate providers/models against the same role and content.
+
+    The model must always answer with a review_note, so a clean text is a stated
+    verdict rather than an empty reply; on_note receives it.
     """
     if not source_text:
         return []
 
     role = get_role(role_id)
     persona = role["persona"].format(language=language)
-    flag_response_schema = build_finding_schema(role)
+    flag_response_schema = create_model(
+        "_LiveFlagResponse",
+        __base__=build_finding_schema(role),
+        review_note=(
+            str,
+            Field(
+                description="Always filled in, in English: one sentence stating the "
+                "result of the review, including when there are no errors."
+            ),
+        ),
+    )
     model = get_model(provider_id).with_structured_output(
         flag_response_schema, include_raw=True
     )
@@ -47,7 +83,9 @@ def run_flag_pass(
     )
     chain = prompt | model
     inputs = {"persona": persona, "source_text": source_text}
-    response = invoke_structured(chain, inputs)
+    response = invoke_structured(chain, inputs, _find_problem)
+    if on_note:
+        on_note(response.review_note)
 
     return [
         Finding(

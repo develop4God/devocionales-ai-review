@@ -13,8 +13,16 @@ import unicodedata
 
 from content_batch_graph.state import Finding, VerifiedFinding
 
+# Scripts written without spaces between words: a neighbouring character says nothing
+# about whether a quote sits inside a longer word.
+_UNSPACED_SCRIPT_RE = re.compile(
+    "[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]"
+)
+
 
 def _is_word_char(ch: str) -> bool:
+    if _UNSPACED_SCRIPT_RE.match(ch):
+        return False
     return ch.isalnum() or ch == "_"
 
 
@@ -76,7 +84,10 @@ def _snap_accent_damaged_quote(quoted_text: str, source_text: str) -> str | None
         span = re.sub(r"^\W+|\W+$", "", span)
         if span == quoted_text:
             continue
-        if _fold_accents(span) == folded or _drop_non_ascii(span) == dropped:
+        # A quote with no ASCII letter left would "match" any other non-Latin span.
+        if _fold_accents(span) == folded or (
+            any(c.isalpha() for c in dropped) and _drop_non_ascii(span) == dropped
+        ):
             matches.add(span)
     return matches.pop() if len(matches) == 1 else None
 

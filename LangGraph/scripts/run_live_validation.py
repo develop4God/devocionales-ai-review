@@ -218,6 +218,7 @@ def run_one(
         "thread_id": thread_id,
         "provider_id": provider_id,
         "role_id": role_id,
+        "review_note": final.get("review_note"),
         "raw_findings_count": len(result.get("raw_findings", [])),
         "verified_count": len(final.get("verified_findings", [])),
         "discarded_count": len(final.get("discarded_findings", [])),
@@ -394,6 +395,7 @@ def main() -> int:
         resolve_default_provider_id,
     )
     from content_batch_graph.domain.roles import get_role
+    from content_batch_graph.domain.structured_call import UnusableResponseError
     from content_batch_graph.graph import compile_graph
 
     provider_id = args.provider
@@ -437,6 +439,7 @@ def main() -> int:
 
     processed = 0
     skipped_too_large: list[str] = []
+    unanswered: list[str] = []
     try:
         with open(args.ledger, "a", encoding="utf-8") as ledger_f:
             for entry_id, field, field_path, text in pending:
@@ -454,6 +457,14 @@ def main() -> int:
                             args.language,
                             provider_id,
                             role_id,
+                        )
+                        break
+                    except UnusableResponseError as e:
+                        # No ledger row: the item stays pending for a later run.
+                        unanswered.append(f"{entry_id}:{field}")
+                        print(
+                            f"  NO USABLE RESPONSE {entry_id}:{field}: {e}",
+                            file=sys.stderr,
                         )
                         break
                     except (openai.RateLimitError, openai.BadRequestError) as e:
@@ -493,7 +504,7 @@ def main() -> int:
                         )
                         time.sleep(wait_s)
 
-                if row is None:  # skipped: every attempt was rejected as too large
+                if row is None:  # skipped: too large, or no usable response
                     continue
                 ledger_f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 ledger_f.flush()
@@ -523,12 +534,18 @@ def main() -> int:
             f"NOT in ledger: {', '.join(skipped_too_large)}",
             file=sys.stderr,
         )
+    if unanswered:
+        print(
+            f"\nWARNING: {len(unanswered)} items got no usable response, "
+            f"NOT in ledger: {', '.join(unanswered)}",
+            file=sys.stderr,
+        )
     print(
         f"\ndone. {processed} items processed this run, "
         f"{len(done) + processed}/{len(all_items)} total in ledger."
     )
     # Nonzero so launchers do not read an incomplete shard as a finished one.
-    return 1 if skipped_too_large else 0
+    return 1 if skipped_too_large or unanswered else 0
 
 
 if __name__ == "__main__":
