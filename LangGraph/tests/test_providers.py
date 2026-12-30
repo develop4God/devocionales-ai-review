@@ -43,8 +43,7 @@ def test_get_model_uses_default_provider_when_none_given(monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY_FALLBACK", "fake-key-for-construction-only")
     model = get_model()
     assert (
-        type(model).__name__
-        == type(get_model(resolve_default_provider_id())).__name__
+        type(model).__name__ == type(get_model(resolve_default_provider_id())).__name__
     )
 
 
@@ -157,3 +156,55 @@ settings:
     )
     monkeypatch.setenv("CONTENT_BATCH_GRAPH_PROVIDERS_CONFIG", str(override_config))
     assert resolve_default_provider_id() == "only_provider_here"
+
+
+_MAX_TOKENS_CONFIG = """
+providers:
+  - id: capped
+    name: "Test/capped"
+    priority: 1
+    enabled: true
+    client_type: api
+    package: openai
+    base_url: "https://example.invalid/v1"
+    model: "test-model"
+    env_var: OPENAI_API_KEY
+    max_tokens: 900
+  - id: uncapped
+    name: "Test/uncapped"
+    priority: 2
+    enabled: true
+    client_type: api
+    package: openai
+    base_url: "https://example.invalid/v1"
+    model: "test-model"
+    env_var: OPENAI_API_KEY
+
+settings:
+  default_provider: capped
+  max_retries: 1
+"""
+
+
+def test_get_model_passes_max_tokens_from_config_for_openai_package(
+    monkeypatch, tmp_path
+):
+    # Groq rejects requests that declare no output cap intermittently on qwen's
+    # 1000 OTPM limit; a provider can declare max_tokens to send an explicit cap.
+    cfg = tmp_path / "providers.yml"
+    cfg.write_text(_MAX_TOKENS_CONFIG, encoding="utf-8")
+    monkeypatch.setenv("CONTENT_BATCH_GRAPH_PROVIDERS_CONFIG", str(cfg))
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-key-for-construction-only")
+
+    assert get_model("capped").max_tokens == 900
+
+
+def test_get_model_max_tokens_defaults_to_none_when_not_configured(
+    monkeypatch, tmp_path
+):
+    cfg = tmp_path / "providers.yml"
+    cfg.write_text(_MAX_TOKENS_CONFIG, encoding="utf-8")
+    monkeypatch.setenv("CONTENT_BATCH_GRAPH_PROVIDERS_CONFIG", str(cfg))
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-key-for-construction-only")
+
+    assert get_model("uncapped").max_tokens is None

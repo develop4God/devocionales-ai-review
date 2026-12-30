@@ -25,7 +25,9 @@ class Role(TypedDict):
     name: str
     persona: str
     categories: list[str]
-    reasoning: NotRequired[bool]  # opt-in: response carries a required `reasoning` field
+    reasoning: NotRequired[
+        bool
+    ]  # opt-in: response carries a required `reasoning` field
 
 
 def _load_config() -> dict[str, Any]:

@@ -66,6 +66,8 @@ class BatchState(TypedDict):
     # ── Flag pass output ────────────────────────────────────────────────────
     raw_findings: list[Finding]  # everything the flag pass claimed, unverified
 
+    review_note: NotRequired[str | None]  # the model's stated verdict for this text
+
     # ── Verify (triage) pass output ─────────────────────────────────────────
     verified_findings: list[VerifiedFinding]  # findings confirmed present in file_text
     rejected_findings: list[

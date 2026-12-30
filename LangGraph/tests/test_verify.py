@@ -1,3 +1,5 @@
+import pytest
+
 from content_batch_graph.domain.verify import verify_finding, verify_findings
 from content_batch_graph.state import Finding
 
@@ -112,3 +114,26 @@ def test_verify_finding_does_not_snap_unrelated_misspelling():
 def test_verify_finding_does_not_snap_when_two_distinct_spans_match():
     assert verify_finding(_finding("ete"), "un été et un étè") is None
     assert verify_finding(_finding("etes"), "vous êtes, des étés") is None
+
+
+def _finding(quoted_text):
+    return {
+        "quoted_text": quoted_text,
+        "issue": "x",
+        "category": "typo",
+        "proposed_text": None,
+    }
+
+
+@pytest.mark.parametrize(
+    "quoted,source",
+    [("己经", "权势己经了结，我们得着生命。"), ("知足足", "劝他们知足足度日，")],
+)
+def test_han_quote_inside_unspaced_sentence_is_verified(quoted, source):
+    assert verify_finding(_finding(quoted), source)["quoted_text"] == quoted
+
+
+@pytest.mark.parametrize("quoted", ["他们已经离开", "主，帮助我们"])
+def test_hallucinated_han_quote_never_snaps_to_whole_text(quoted):
+    source = "清晨醒来有些事情早已在心头排队等候一场难开口的谈话"
+    assert verify_finding(_finding(quoted), source) is None

@@ -18,9 +18,8 @@ from pathlib import Path
 
 import openai
 import yaml
-from dotenv import dotenv_values
-
 from build_golden_set import build_rows
+from dotenv import dotenv_values
 from run_live_validation import classify_rate_limit_error, parse_retry_after_seconds
 
 LANGGRAPH = Path(__file__).resolve().parent.parent
@@ -40,7 +39,13 @@ MAX_RATE_LIMIT_RETRIES = 5
 # hint (the shared helper then defaults to 10s); the budget only clears after a full
 # minute, so wait out the whole window.
 PER_MINUTE_WINDOW_S = 65.0
-LANG_NAMES = {"es": "Spanish", "pt": "Portuguese", "en": "English", "fr": "French", "de": "German"}
+LANG_NAMES = {
+    "es": "Spanish",
+    "pt": "Portuguese",
+    "en": "English",
+    "fr": "French",
+    "de": "German",
+}
 # Production reviews only these fields; triage rows on others (e.g. `tags`, a list)
 # are out of scope for the critic eval.
 REVIEWED_FIELDS = {"reflexion", "oracion"}
@@ -67,14 +72,18 @@ def index_entries(document: dict) -> dict[str, dict]:
 
 
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=False
+    )
 
 
 def prefix_entries(repo: Path, commit: str, cache: dict) -> dict[str, dict]:
     """Entries of the 2027 corpus file(s) as they were just before `commit` (read-only)."""
     if commit not in cache:
         ents: dict[str, dict] = {}
-        names = _git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", commit).stdout.split()
+        names = _git(
+            repo, "diff-tree", "--no-commit-id", "--name-only", "-r", commit
+        ).stdout.split()
         for name in (n for n in names if "2027" in n and n.endswith(".json")):
             shown = _git(repo, "show", f"{commit}^:{name}")
             if shown.returncode == 0:
@@ -86,7 +95,9 @@ def prefix_entries(repo: Path, commit: str, cache: dict) -> dict[str, dict]:
 
 def recover_fields(lang: str, repo: Path = API_REPO) -> tuple[dict, Counter]:
     """(date, field) -> {"text", "rows"} for recoverable labeled rows; plus drop reasons."""
-    current = index_entries(json.loads((repo / YEARLY / CORPUS_FILES[lang]).read_text("utf-8")))
+    current = index_entries(
+        json.loads((repo / YEARLY / CORPUS_FILES[lang]).read_text("utf-8"))
+    )
     cache: dict = {}
     drops: Counter = Counter()
     by_field: dict[tuple, list] = defaultdict(list)
@@ -142,80 +153,135 @@ def quotes_match(a: str, b: str) -> bool:
 
 def score_field(rows: list[dict], finding_quotes: list[str]) -> dict:
     """Per-field outcome: which labeled rows the findings hit, and findings matching no label."""
-    hit_pos = [r for r in rows if r["label"] == "positive" and any(quotes_match(q, r["quoted_text"]) for q in finding_quotes)]
-    hit_neg = [r for r in rows if r["label"] == "negative" and any(quotes_match(q, r["quoted_text"]) for q in finding_quotes)]
-    unlabeled = [q for q in finding_quotes if not any(quotes_match(q, r["quoted_text"]) for r in rows)]
+    hit_pos = [
+        r
+        for r in rows
+        if r["label"] == "positive"
+        and any(quotes_match(q, r["quoted_text"]) for q in finding_quotes)
+    ]
+    hit_neg = [
+        r
+        for r in rows
+        if r["label"] == "negative"
+        and any(quotes_match(q, r["quoted_text"]) for q in finding_quotes)
+    ]
+    unlabeled = [
+        q
+        for q in finding_quotes
+        if not any(quotes_match(q, r["quoted_text"]) for r in rows)
+    ]
     return {"tp": len(hit_pos), "fp": len(hit_neg), "unlabeled": unlabeled}
 
 
-def run_live(fields: dict, lang: str, provider_id: str, role_id: str, out_path: Path) -> None:
+def run_live(
+    fields: dict, lang: str, provider_id: str, role_id: str, out_path: Path
+) -> None:
     """Flag pass + verify per field (no critic), appending one resumable JSONL row each."""
     from content_batch_graph.domain.flag import run_flag_pass_with_reasoning
     from content_batch_graph.domain.verify import verify_findings
 
     done = set()
     if out_path.exists():
-        done = {(r["date"], r["field"]) for r in map(json.loads, out_path.read_text("utf-8").splitlines()) if r.get("provider_id") == provider_id and r.get("role_id") == role_id}
+        done = {
+            (r["date"], r["field"])
+            for r in map(json.loads, out_path.read_text("utf-8").splitlines())
+            if r.get("provider_id") == provider_id and r.get("role_id") == role_id
+        }
     pending = [(k, v) for k, v in fields.items() if k not in done]
     with out_path.open("a", encoding="utf-8") as out:
         for n, ((date, field), item) in enumerate(pending, 1):
             for attempt in range(1, MAX_RATE_LIMIT_RETRIES + 1):
                 try:
                     raw, reasoning = run_flag_pass_with_reasoning(
-                        item["text"], LANG_NAMES[lang], role_id=role_id, provider_id=provider_id)
+                        item["text"],
+                        LANG_NAMES[lang],
+                        role_id=role_id,
+                        provider_id=provider_id,
+                    )
                     break
                 except (openai.RateLimitError, openai.BadRequestError) as e:
                     kind = classify_rate_limit_error(e)
                     if kind is None:
                         raise
                     if kind == "daily_quota":
-                        print(f"STOPPED on daily quota after {n - 1}/{len(pending)}: {e}", file=sys.stderr)
+                        print(
+                            f"STOPPED on daily quota after {n - 1}/{len(pending)}: {e}",
+                            file=sys.stderr,
+                        )
                         return
                     if attempt == MAX_RATE_LIMIT_RETRIES:
-                        print(f"STOPPED: {date}:{field} still rate limited after {attempt} tries: {e}", file=sys.stderr)
+                        print(
+                            f"STOPPED: {date}:{field} still rate limited after {attempt} tries: {e}",
+                            file=sys.stderr,
+                        )
                         return
                     time.sleep(max(parse_retry_after_seconds(e), PER_MINUTE_WINDOW_S))
             verified, rejected = verify_findings(raw, item["text"])
             quotes = [v["quoted_text"] for v in verified]
-            row = {"lang": lang, "date": date, "field": field, "provider_id": provider_id, "role_id": role_id,
-                   "reasoning": reasoning, "raw": len(raw), "verified_quotes": quotes, "rejected": len(rejected),
-                   **score_field(item["rows"], quotes)}
+            row = {
+                "lang": lang,
+                "date": date,
+                "field": field,
+                "provider_id": provider_id,
+                "role_id": role_id,
+                "reasoning": reasoning,
+                "raw": len(raw),
+                "verified_quotes": quotes,
+                "rejected": len(rejected),
+                **score_field(item["rows"], quotes),
+            }
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
             out.flush()
-            print(f"[{n}/{len(pending)}] {date}:{field} verified={len(quotes)} tp={row['tp']} fp={row['fp']}")
+            print(
+                f"[{n}/{len(pending)}] {date}:{field} verified={len(quotes)} tp={row['tp']} fp={row['fp']}"
+            )
 
 
 def summarize_run(out_path: Path, fields: dict, provider_id: str, role_id: str) -> str:
-    rows = [r for r in map(json.loads, out_path.read_text("utf-8").splitlines())
-            if r["provider_id"] == provider_id and r["role_id"] == role_id]
-    npos = sum(1 for f in fields.values() for r in f["rows"] if r["label"] == "positive")
+    rows = [
+        r
+        for r in map(json.loads, out_path.read_text("utf-8").splitlines())
+        if r["provider_id"] == provider_id and r["role_id"] == role_id
+    ]
+    npos = sum(
+        1 for f in fields.values() for r in f["rows"] if r["label"] == "positive"
+    )
     tp, fp = sum(r["tp"] for r in rows), sum(r["fp"] for r in rows)
     unl = sum(len(r["unlabeled"]) for r in rows)
     prec = f"{tp / (tp + fp):.0%}" if tp + fp else "-"
-    return (f"{provider_id} / {role_id}: fields={len(rows)} TP={tp} FP={fp} unlabeled={unl} "
-            f"precision={prec} recall={tp}/{npos}")
+    return (
+        f"{provider_id} / {role_id}: fields={len(rows)} TP={tp} FP={fp} unlabeled={unl} "
+        f"precision={prec} recall={tp}/{npos}"
+    )
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--lang", required=True, choices=sorted(CORPUS_FILES))
     ap.add_argument("--providers", nargs="+", required=True)
-    ap.add_argument("--live", action="store_true",
-                    help="make real model calls (default is a dry run); one provider only")
+    ap.add_argument(
+        "--live",
+        action="store_true",
+        help="make real model calls (default is a dry run); one provider only",
+    )
     ap.add_argument("--role", default="native_reader_batch")
     ap.add_argument("--out", type=Path, help="results JSONL (required with --live)")
     args = ap.parse_args()
 
     fields, drops = recover_fields(args.lang)
     labels = Counter(r["label"] for f in fields.values() for r in f["rows"])
-    print(f"[{args.lang}] recoverable fields: {len(fields)}  "
-          f"rows: positive={labels['positive']} negative={labels['negative']}")
+    print(
+        f"[{args.lang}] recoverable fields: {len(fields)}  "
+        f"rows: positive={labels['positive']} negative={labels['negative']}"
+    )
     print(f"dropped rows: {dict(drops)}")
     print("providers:")
     for pid, status in check_providers(args.providers):
         print(f"  {pid}: {status}")
-    print(f"planned flag-pass calls: {len(fields)} x {len(args.providers)} = "
-          f"{len(fields) * len(args.providers)} (+ critic calls per finding, unknown until run)")
+    print(
+        f"planned flag-pass calls: {len(fields)} x {len(args.providers)} = "
+        f"{len(fields) * len(args.providers)} (+ critic calls per finding, unknown until run)"
+    )
     if not args.live:
         print("DRY RUN: no API calls made.")
         return
