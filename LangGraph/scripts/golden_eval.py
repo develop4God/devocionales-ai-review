@@ -107,13 +107,19 @@ def recover_fields(lang: str, repo: Path = API_REPO) -> tuple[dict, Counter]:
 
     fields: dict = {}
     for (date, field), rows in by_field.items():
-        text = None
+        candidates = []
         for r in rows:
             if r["label"] == "positive" and r["applied_commit"]:
                 entry = prefix_entries(repo, r["applied_commit"], cache).get(date)
                 if entry and entry.get(field):
-                    text = entry[field]
-                    break
+                    candidates.append(entry[field])
+        # A field fixed in several commits has several "before" texts; the one
+        # holding the most labeled quotes is the earliest one.
+        text = max(
+            candidates,
+            key=lambda t: sum(r["quoted_text"] in t for r in rows),
+            default=None,
+        )
         if text is None and date in current:
             text = current[date].get(field)
         if not text:
@@ -185,7 +191,9 @@ def run_live(
         done = {
             (r["date"], r["field"])
             for r in map(json.loads, out_path.read_text("utf-8").splitlines())
-            if r.get("provider_id") == provider_id and r.get("role_id") == role_id
+            if r.get("lang") == lang
+            and r.get("provider_id") == provider_id
+            and r.get("role_id") == role_id
         }
     pending = [(k, v) for k, v in fields.items() if k not in done]
     with out_path.open("a", encoding="utf-8") as out:
@@ -237,21 +245,35 @@ def run_live(
             )
 
 
-def summarize_run(out_path: Path, fields: dict, provider_id: str, role_id: str) -> str:
+def summarize_run(
+    out_path: Path, fields: dict, lang: str, provider_id: str, role_id: str
+) -> str:
     rows = [
         r
         for r in map(json.loads, out_path.read_text("utf-8").splitlines())
-        if r["provider_id"] == provider_id and r["role_id"] == role_id
+        if r["lang"] == lang
+        and r["provider_id"] == provider_id
+        and r["role_id"] == role_id
     ]
+    seen = {(r["date"], r["field"]) for r in rows}
     npos = sum(
-        1 for f in fields.values() for r in f["rows"] if r["label"] == "positive"
+        1
+        for key, f in fields.items()
+        if key in seen
+        for r in f["rows"]
+        if r["label"] == "positive"
+    )
+    partial = (
+        f" (partial: {len(seen)}/{len(fields)} fields)"
+        if len(seen) < len(fields)
+        else ""
     )
     tp, fp = sum(r["tp"] for r in rows), sum(r["fp"] for r in rows)
     unl = sum(len(r["unlabeled"]) for r in rows)
     prec = f"{tp / (tp + fp):.0%}" if tp + fp else "-"
     return (
         f"{provider_id} / {role_id}: fields={len(rows)} TP={tp} FP={fp} unlabeled={unl} "
-        f"precision={prec} recall={tp}/{npos}"
+        f"precision={prec} recall={tp}/{npos}{partial}"
     )
 
 
@@ -288,7 +310,7 @@ def main() -> None:
     if len(args.providers) != 1 or not args.out:
         raise SystemExit("--live needs exactly one --providers id and --out")
     run_live(fields, args.lang, args.providers[0], args.role, args.out)
-    print(summarize_run(args.out, fields, args.providers[0], args.role))
+    print(summarize_run(args.out, fields, args.lang, args.providers[0], args.role))
 
 
 if __name__ == "__main__":

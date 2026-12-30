@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -68,3 +69,55 @@ def test_recover_fields_skips_non_reviewed_fields(monkeypatch, tmp_path):
     )
     fields, _ = ge.recover_fields("fr", tmp_path)
     assert list(fields) == [("20270101", "oracion")]
+
+
+def _row(quote, commit, field="oracion"):
+    return {
+        "lang": "fr",
+        "entry_id": "X20270101",
+        "field": field,
+        "quoted_text": quote,
+        "label": "positive",
+        "applied_commit": commit,
+    }
+
+
+def test_recover_fields_uses_the_text_holding_the_most_labeled_quotes(
+    monkeypatch, tmp_path
+):
+    rows = [_row("bbb", "second"), _row("aaa", "first")]
+    texts = {"second": "AAA bbb", "first": "aaa bbb"}
+    monkeypatch.setattr(ge, "build_rows", lambda lang: rows)
+    monkeypatch.setattr(
+        ge,
+        "prefix_entries",
+        lambda repo, commit, cache: {"20270101": {"oracion": texts[commit]}},
+    )
+    corpus = tmp_path / ge.YEARLY / ge.CORPUS_FILES["fr"]
+    corpus.parent.mkdir(parents=True)
+    corpus.write_text('{"data": {"fr": {}}}')
+
+    fields, _ = ge.recover_fields("fr", tmp_path)
+
+    assert len(fields[("20270101", "oracion")]["rows"]) == 2
+
+
+def test_summarize_run_counts_only_this_language_and_processed_fields(tmp_path):
+    fields = {
+        ("20270101", "oracion"): {"rows": [{"label": "positive"}]},
+        ("20270102", "oracion"): {"rows": [{"label": "positive"}]},
+    }
+    done = {"date": "20270101", "field": "oracion", "provider_id": "p", "role_id": "r"}
+    out = tmp_path / "run.jsonl"
+    out.write_text(
+        json.dumps({**done, "lang": "fr", "tp": 1, "fp": 0, "unlabeled": []})
+        + "\n"
+        + json.dumps({**done, "lang": "es", "tp": 0, "fp": 5, "unlabeled": []})
+        + "\n"
+    )
+
+    summary = ge.summarize_run(out, fields, "fr", "p", "r")
+
+    assert "fields=1 TP=1 FP=0" in summary
+    assert "recall=1/1" in summary
+    assert "partial: 1/2" in summary
